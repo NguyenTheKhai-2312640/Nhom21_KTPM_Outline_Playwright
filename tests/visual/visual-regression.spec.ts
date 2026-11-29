@@ -1,109 +1,209 @@
-// tests/visual-regression.spec.ts
-// Bộ test Visual Regression cho 8 màn hình.
-// Ý tưởng:
-// 1) Mở từng màn hình ở trạng thái ổn định.
-// 2) Chụp ảnh baseline lần đầu.
-// 3) Những lần sau so sánh với baseline.
-// 4) Nếu thay đổi là chủ đích => update snapshot.
-// 5) Nếu thay đổi không mong muốn => coi là regression.
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { expect, test, type Page } from '@playwright/test';
-
-type ScreenCase = {
-  // Tên test hiển thị trong report.
+interface ScreenCase {
   name: string;
+  path: () => string;
+  ready: (page: Page) => Locator;
+  requiresAuth?: boolean;
+  beforeScreenshot?: (page: Page) => Promise<void>;
+}
 
-  // Route cần kiểm thử.
-  path: string;
+function requiredEnv(name: string): string {
+  const value = process.env[name];
 
-  // Selector đại diện cho trạng thái "đã load xong".
-  readySelector: string;
+  if (!value) {
+    throw new Error(
+      `Missing ${name}. Configure the VRT test data before running this scenario.`
+    );
+  }
 
-  // Ghi chú nghiệp vụ để team biết đây là màn hình nào.
-  note: string;
+  return value;
+}
+
+const documentPath = () => `/doc/${requiredEnv("VRT_DOCUMENT_SLUG")}`;
+
+const loginScreen: ScreenCase = {
+  name: "01-login",
+  path: () => "/",
+  ready: (page) =>
+    page.getByRole("button", { name: /sign in|continue/i }).first(),
 };
 
-// Danh sách các màn hình.
-// Bạn đổi route/selector theo Outline thực tế.
-const screens: ScreenCase[] = [
+const authenticatedScreens: ScreenCase[] = [
   {
-    name: '01-login',
-    path: '/login',
-    readySelector: '[data-testid="login-form"]',
-    note: 'Màn hình đăng nhập',
+    name: "02-home",
+    path: () => "/home",
+    ready: (page) => page.getByRole("heading", { name: "Home", exact: true }),
+    beforeScreenshot: async (page) => {
+      await page.goto(documentPath(), { waitUntil: "domcontentloaded" });
+      await expect(page.getByRole("button", { name: /^Share/ })).toBeVisible();
+      await page.goto("/home", { waitUntil: "domcontentloaded" });
+      await expect(
+        page.locator(`a[href="${documentPath()}"]`)
+      ).toBeVisible();
+    },
+    requiresAuth: true,
   },
   {
-    name: '02-dashboard',
-    path: '/home',
-    readySelector: '[data-testid="dashboard"]',
-    note: 'Trang tổng quan / home',
+    name: "03-document-list",
+    path: () => "/home/created",
+    ready: (page) =>
+      page.getByRole("link", { name: "Created by me", exact: true }),
+    beforeScreenshot: async (page) => {
+      await expect(
+        page.getByRole("link", { name: "Created by me", exact: true })
+      ).toHaveAttribute("aria-current", "page");
+    },
+    requiresAuth: true,
   },
   {
-    name: '03-document-list',
-    path: '/documents',
-    readySelector: '[data-testid="documents-list"]',
-    note: 'Danh sách tài liệu',
+    name: "04-document-editor",
+    path: () => `${documentPath()}/edit`,
+    ready: (page) => page.getByRole("textbox", { name: "Document title" }),
+    requiresAuth: true,
   },
   {
-    name: '04-document-editor',
-    path: '/documents/new',
-    readySelector: '[data-testid="document-editor"]',
-    note: 'Trình soạn thảo tài liệu',
+    name: "05-document-detail",
+    path: documentPath,
+    ready: (page) => page.getByRole("button", { name: /^Share/ }),
+    requiresAuth: true,
   },
   {
-    name: '05-document-detail',
-    path: '/documents/example',
-    readySelector: '[data-testid="document-detail"]',
-    note: 'Chi tiết một tài liệu',
+    name: "06-search-results",
+    path: () => "/search?q=VRT",
+    ready: (page) => page.getByLabel("Search Results"),
+    requiresAuth: true,
   },
   {
-    name: '06-search-results',
-    path: '/search?q=outline',
-    readySelector: '[data-testid="search-results"]',
-    note: 'Kết quả tìm kiếm',
+    name: "07-share-permission",
+    path: documentPath,
+    ready: (page) => page.getByRole("button", { name: /^Share/ }),
+    beforeScreenshot: async (page) => {
+      await page.getByRole("button", { name: /^Share/ }).click();
+      await expect(page.getByRole("dialog", { name: "Share" })).toBeVisible();
+    },
+    requiresAuth: true,
   },
   {
-    name: '07-share-permission',
-    path: '/share/example',
-    readySelector: '[data-testid="share-modal"]',
-    note: 'Chia sẻ / phân quyền',
+    name: "08-settings",
+    path: () => "/settings",
+    ready: (page) =>
+      page.getByRole("heading", { name: "Profile", exact: true }),
+    requiresAuth: true,
   },
   {
-    name: '08-settings',
-    path: '/settings/account',
-    readySelector: '[data-testid="settings-account"]',
-    note: 'Cài đặt tài khoản',
+    name: "09-collection",
+    path: () => `/collection/${requiredEnv("VRT_COLLECTION_SLUG")}`,
+    ready: (page) =>
+      page.getByRole("heading", {
+        name: requiredEnv("VRT_COLLECTION_TITLE"),
+        exact: true,
+      }),
+    requiresAuth: true,
+  },
+  {
+    name: "10-document-history",
+    path: () => `${documentPath()}/history`,
+    ready: (page) =>
+      page.getByRole("complementary", { name: "Aside" }).getByText("History", {
+        exact: true,
+      }),
+    requiresAuth: true,
   },
 ];
 
-// Hàm mở 1 màn hình ở trạng thái ổn định.
-async function openStableScreen(page: Page, path: string, readySelector: string) {
-  // Ghép route tương đối với baseURL trong config.
-  const url = new URL(path, process.env.PLAYWRIGHT_BASE_URL ?? 'http://127.0.0.1:3000').toString();
+async function openStableScreen(page: Page, screen: ScreenCase): Promise<void> {
+  if (screen.requiresAuth && !process.env.PLAYWRIGHT_STORAGE_STATE) {
+    throw new Error(
+      `${screen.name} requires PLAYWRIGHT_STORAGE_STATE with a valid authenticated session.`
+    );
+  }
 
-  // Điều hướng tới trang cần chụp.
-  await page.goto(url, { waitUntil: 'networkidle' });
+  await page.clock.install({ time: new Date("2027-01-01T00:00:00.000Z") });
 
-  // Chờ phần tử chính xuất hiện để đảm bảo giao diện đã render xong.
-  await page.locator(readySelector).waitFor({ state: 'visible' });
+  const path = screen.path();
+  const ready = screen.ready(page);
+  const failures: string[] = [];
+  const baseOrigin = new URL(
+    process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3000"
+  ).origin;
 
-  // Né hover state để ảnh không bị thay đổi do con trỏ.
+  page.on("pageerror", (error) => {
+    failures.push(`Uncaught browser error: ${error.message}`);
+  });
+  page.on("response", (response) => {
+    const responseUrl = new URL(response.url());
+    const expectedUnauthenticatedResponse =
+      !screen.requiresAuth &&
+      response.status() === 401 &&
+      responseUrl.pathname === "/api/auth.info";
+
+    if (
+      response.status() >= 400 &&
+      responseUrl.origin === baseOrigin &&
+      !expectedUnauthenticatedResponse
+    ) {
+      failures.push(`HTTP ${response.status()}: ${response.url()}`);
+    }
+  });
+
+  const response = await page.goto(path, { waitUntil: "domcontentloaded" });
+
+  if (!response) {
+    throw new Error(`Navigation to ${path} did not return an HTTP response.`);
+  }
+
+  expect(
+    response.status(),
+    `Navigation to ${path} returned an error`
+  ).toBeLessThan(400);
+  expect(
+    new URL(page.url()).pathname,
+    `Unexpected redirect while opening ${path}`
+  ).toBe(new URL(path, page.url()).pathname);
+  await expect(ready).toBeVisible();
+
+  if (screen.beforeScreenshot) {
+    await screen.beforeScreenshot(page);
+  }
+
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
   await page.mouse.move(-1, -1);
 
-  // Nếu trang có toast/loading tự bật, đóng hoặc chờ nó biến mất trước khi chụp.
-  await page.locator('[data-testid="toast"]').waitFor({ state: 'hidden' }).catch(() => {});
+  await expect(
+    page.locator('[data-sonner-toast][data-type="error"]')
+  ).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(failures, failures.join("\n")).toEqual([]);
 }
 
+test.describe("Visual Regression Testing", () => {
+  test("01-login - Sign-in screen", async ({ browser }) => {
+    const context = await browser.newContext({
+      baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3000",
+      viewport: { width: 1440, height: 1024 },
+      deviceScaleFactor: 1,
+      colorScheme: "light",
+      locale: "en-US",
+      reducedMotion: "reduce",
+      timezoneId: "UTC",
+      storageState: { cookies: [], origins: [] },
+    });
 
-test.describe('Visual Regression Testing', () => {
-  // Chạy từng màn hình như một test độc lập.
-  for (const screen of screens) {
-    test(`${screen.name} - ${screen.note}`, async ({ page }) => {
-      await openStableScreen(page, screen.path, screen.readySelector);
+    try {
+      const page = await context.newPage();
+      await openStableScreen(page, loginScreen);
+      await expect(page).toHaveScreenshot(`${loginScreen.name}.png`);
+    } finally {
+      await context.close();
+    }
+  });
 
-      // So sánh ảnh hiện tại với baseline.
-      // Lần đầu chạy: Playwright sẽ tạo reference screenshot.
-      // Lần sau: Playwright sẽ so sánh với reference.
+  for (const screen of authenticatedScreens) {
+    test(`${screen.name} - Visual regression`, async ({ page }) => {
+      await openStableScreen(page, screen);
       await expect(page).toHaveScreenshot(`${screen.name}.png`);
     });
   }
