@@ -20,6 +20,7 @@ import env from "~/env";
 import { setPostLoginPath } from "~/hooks/useLastVisitedPath";
 import { client } from "~/utils/ApiClient";
 import Desktop from "~/utils/Desktop";
+import { AuthorizationError } from "~/utils/errors";
 import { deleteAllDatabases } from "~/utils/developer";
 import Logger from "~/utils/Logger";
 import isCloudHosted from "~/utils/isCloudHosted";
@@ -273,7 +274,7 @@ export default class AuthStore extends Store<Team> {
         (error as { response?: { status?: number } })?.response?.status;
 
       // 401 chỉ là chưa đăng nhập, không ném lỗi ra ngoài
-      if (status === 401) {
+      if (err instanceof AuthorizationError || status === 401) {
         runInAction(() => {
           this.currentUserId = null;
           this.currentTeamId = null;
