@@ -1,235 +1,210 @@
-import path from 'node:path';
-import { expect, test, Page, Locator } from '@playwright/test';
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
-const BASE_URL = process.env.PLAYWRIGHT_BASE_URL ?? 'http://127.0.0.1:3000';
-const STORAGE_STATE = process.env.PLAYWRIGHT_STORAGE_STATE;
-const DOC_TITLE = process.env.VRT_DOC_TITLE ?? 'VRT Document';
-const COLLECTION_TITLE = process.env.VRT_COLLECTION_TITLE ?? 'VRT Collection';
-
-const stylePath = path.join(__dirname, 'screenshot.css');
-
-test.describe.configure({ mode: 'serial' });
-
-function absUrl(route: string) {
-  return new URL(route, BASE_URL).toString();
+interface ScreenCase {
+  name: string;
+  path: () => string;
+  ready: (page: Page) => Locator;
+  requiresAuth?: boolean;
+  beforeScreenshot?: (page: Page) => Promise<void>;
 }
 
-async function gotoStable(page: Page, route: string) {
-  await page.goto(absUrl(route), { waitUntil: 'domcontentloaded' });
-  await page.waitForLoadState('networkidle');
-  await page.mouse.move(0, 0);
+function requiredEnv(name: string): string {
+  const value = process.env[name];
+
+  if (!value) {
+    throw new Error(
+      `Missing ${name}. Configure the VRT test data before running this scenario.`
+    );
+  }
+
+  return value;
 }
 
-async function hideHoverAndWait(page: Page) {
+const documentPath = () => `/doc/${requiredEnv("VRT_DOCUMENT_SLUG")}`;
+
+const loginScreen: ScreenCase = {
+  name: "01-login",
+  path: () => "/",
+  ready: (page) =>
+    page.getByRole("button", { name: /sign in|continue/i }).first(),
+};
+
+const authenticatedScreens: ScreenCase[] = [
+  {
+    name: "02-home",
+    path: () => "/home",
+    ready: (page) => page.getByRole("heading", { name: "Home", exact: true }),
+    beforeScreenshot: async (page) => {
+      await page.goto(documentPath(), { waitUntil: "domcontentloaded" });
+      await expect(page.getByRole("button", { name: /^Share/ })).toBeVisible();
+      await page.goto("/home", { waitUntil: "domcontentloaded" });
+      await expect(
+        page.locator(`a[href="${documentPath()}"]`)
+      ).toBeVisible();
+    },
+    requiresAuth: true,
+  },
+  {
+    name: "03-document-list",
+    path: () => "/home/created",
+    ready: (page) =>
+      page.getByRole("link", { name: "Created by me", exact: true }),
+    beforeScreenshot: async (page) => {
+      await expect(
+        page.getByRole("link", { name: "Created by me", exact: true })
+      ).toHaveAttribute("aria-current", "page");
+    },
+    requiresAuth: true,
+  },
+  {
+    name: "04-document-editor",
+    path: () => `${documentPath()}/edit`,
+    ready: (page) => page.getByRole("textbox", { name: "Document title" }),
+    requiresAuth: true,
+  },
+  {
+    name: "05-document-detail",
+    path: documentPath,
+    ready: (page) => page.getByRole("button", { name: /^Share/ }),
+    requiresAuth: true,
+  },
+  {
+    name: "06-search-results",
+    path: () => "/search?q=VRT",
+    ready: (page) => page.getByLabel("Search Results"),
+    requiresAuth: true,
+  },
+  {
+    name: "07-share-permission",
+    path: documentPath,
+    ready: (page) => page.getByRole("button", { name: /^Share/ }),
+    beforeScreenshot: async (page) => {
+      await page.getByRole("button", { name: /^Share/ }).click();
+      await expect(page.getByRole("dialog", { name: "Share" })).toBeVisible();
+    },
+    requiresAuth: true,
+  },
+  {
+    name: "08-settings",
+    path: () => "/settings",
+    ready: (page) =>
+      page.getByRole("heading", { name: "Profile", exact: true }),
+    requiresAuth: true,
+  },
+  {
+    name: "09-collection",
+    path: () => `/collection/${requiredEnv("VRT_COLLECTION_SLUG")}`,
+    ready: (page) =>
+      page.getByRole("heading", {
+        name: requiredEnv("VRT_COLLECTION_TITLE"),
+        exact: true,
+      }),
+    requiresAuth: true,
+  },
+  {
+    name: "10-document-history",
+    path: () => `${documentPath()}/history`,
+    ready: (page) =>
+      page.getByRole("complementary", { name: "Aside" }).getByText("History", {
+        exact: true,
+      }),
+    requiresAuth: true,
+  },
+];
+
+async function openStableScreen(page: Page, screen: ScreenCase): Promise<void> {
+  if (screen.requiresAuth && !process.env.PLAYWRIGHT_STORAGE_STATE) {
+    throw new Error(
+      `${screen.name} requires PLAYWRIGHT_STORAGE_STATE with a valid authenticated session.`
+    );
+  }
+
+  await page.clock.install({ time: new Date("2027-01-01T00:00:00.000Z") });
+
+  const path = screen.path();
+  const ready = screen.ready(page);
+  const failures: string[] = [];
+  const baseOrigin = new URL(
+    process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3000"
+  ).origin;
+
+  page.on("pageerror", (error) => {
+    failures.push(`Uncaught browser error: ${error.message}`);
+  });
+  page.on("response", (response) => {
+    const responseUrl = new URL(response.url());
+    const expectedUnauthenticatedResponse =
+      !screen.requiresAuth &&
+      response.status() === 401 &&
+      responseUrl.pathname === "/api/auth.info";
+
+    if (
+      response.status() >= 400 &&
+      responseUrl.origin === baseOrigin &&
+      !expectedUnauthenticatedResponse
+    ) {
+      failures.push(`HTTP ${response.status()}: ${response.url()}`);
+    }
+  });
+
+  const response = await page.goto(path, { waitUntil: "domcontentloaded" });
+
+  if (!response) {
+    throw new Error(`Navigation to ${path} did not return an HTTP response.`);
+  }
+
+  expect(
+    response.status(),
+    `Navigation to ${path} returned an error`
+  ).toBeLessThan(400);
+  expect(
+    new URL(page.url()).pathname,
+    `Unexpected redirect while opening ${path}`
+  ).toBe(new URL(path, page.url()).pathname);
+  await expect(ready).toBeVisible();
+
+  if (screen.beforeScreenshot) {
+    await screen.beforeScreenshot(page);
+  }
+
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
   await page.mouse.move(-1, -1);
-  await page.waitForLoadState('networkidle');
+
+  await expect(
+    page.locator('[data-sonner-toast][data-type="error"]')
+  ).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(failures, failures.join("\n")).toEqual([]);
 }
 
-async function snapshot(page: Page, name: string) {
-  await hideHoverAndWait(page);
-  await expect(page).toHaveScreenshot(`${name}.png`, {
-    fullPage: true,
-    animations: 'disabled',
-    caret: 'hide',
-    stylePath,
-    maxDiffPixels: 80,
-    threshold: 0.1,
-  });
-}
+test.describe("Visual Regression Testing", () => {
+  test("01-login - Sign-in screen", async ({ browser }) => {
+    const context = await browser.newContext({
+      baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3000",
+      viewport: { width: 1440, height: 1024 },
+      deviceScaleFactor: 1,
+      colorScheme: "light",
+      locale: "en-US",
+      reducedMotion: "reduce",
+      timezoneId: "UTC",
+      storageState: { cookies: [], origins: [] },
+    });
 
-async function clickFirstVisible(page: Page, candidates: Array<{ role: 'button' | 'link' | 'menuitem'; name: RegExp }>): Promise<boolean> {
-  for (const candidate of candidates) {
-    const loc = page.getByRole(candidate.role, { name: candidate.name }).first();
-    if (await loc.count()) {
-      await loc.click();
-      return true;
+    try {
+      const page = await context.newPage();
+      await openStableScreen(page, loginScreen);
+      await expect(page).toHaveScreenshot(`${loginScreen.name}.png`);
+    } finally {
+      await context.close();
     }
+  });
+
+  for (const screen of authenticatedScreens) {
+    test(`${screen.name} - Visual regression`, async ({ page }) => {
+      await openStableScreen(page, screen);
+      await expect(page).toHaveScreenshot(`${screen.name}.png`);
+    });
   }
-  return false;
-}
-
-async function fillFirstVisible(page: Page, candidates: Array<{ role: 'textbox' | 'searchbox'; name?: RegExp; placeholder?: RegExp }>, value: string): Promise<boolean> {
-  for (const candidate of candidates) {
-    let loc: Locator | null = null;
-
-    if (candidate.name) {
-      loc = page.getByRole(candidate.role, { name: candidate.name }).first();
-    } else if (candidate.placeholder) {
-      loc = page.getByPlaceholder(candidate.placeholder).first();
-    }
-
-    if (loc && (await loc.count())) {
-      await loc.fill(value);
-      return true;
-    }
-  }
-  return false;
-}
-
-async function getSidebarToggle(page: Page) {
-  const candidates = [
-    page.getByRole('button', { name: /Expand sidebar/i }),
-    page.getByRole('button', { name: /Close pane/i }),
-    page.getByRole('button', { name: /Expand/i }),
-    page.getByRole('button', { name: /Collapse/i }),
-  ];
-
-  for (const loc of candidates) {
-    if (await loc.count()) return loc.first();
-  }
-
-  throw new Error('Không tìm thấy nút sidebar.');
-}
-
-test('01-login-screen', async ({ page }) => {
-  await gotoStable(page, '/login');
-  await snapshot(page, '01-login-screen');
-});
-
-test.describe('authenticated visual regression', () => {
-  test.use({ storageState: STORAGE_STATE });
-
-  test('02-dashboard-home', async ({ page }) => {
-    await gotoStable(page, '/home');
-    await snapshot(page, '02-dashboard-home');
-  });
-
-  test('03-sidebar-expanded', async ({ page }) => {
-    await gotoStable(page, '/home');
-
-    const sidebarToggle = page.getByRole('button', {
-      name: /Expand sidebar|Close pane|Expand|Collapse/i,
-    }).first();
-
-    if (await sidebarToggle.count()) {
-      await sidebarToggle.click();
-      await page.waitForLoadState('networkidle');
-    }
-
-    await snapshot(page, '03-sidebar-expanded');
-  });
-
-  test('04-documents-sidebar', async ({ page }) => {
-    await gotoStable(page, '/home');
-
-    const sidebarToggle = page.getByRole('button', {
-      name: /Expand sidebar|Close pane|Expand|Collapse/i,
-    }).first();
-
-    if (await sidebarToggle.count()) {
-      await sidebarToggle.click();
-      await page.waitForLoadState('networkidle');
-    }
-
-    await snapshot(page, '04-documents-sidebar');
-  });
-
-  test('05-document-editor-view', async ({ page }) => {
-    await gotoStable(page, '/home');
-
-    const candidates = [
-      page.getByRole('link', { name: /VRT Document/i }),
-      page.getByRole('link', { name: /Untitled/i }),
-      page.getByRole('link', { name: /Document/i }),
-      page.getByRole('link', { name: /Documents/i }),
-    ];
-
-    for (const candidate of candidates) {
-      if (await candidate.count()) {
-        await candidate.first().click();
-        await page.waitForLoadState('networkidle').catch(() => {});
-        break;
-      }
-    }
-
-    await snapshot(page, '05-document-editor-view');
-  });
-
-  test('06-editor-content', async ({ page }) => {
-    await gotoStable(page, '/home');
-
-    const opened = await clickFirstVisible(page, [
-      { role: 'link', name: /VRT Document/i },
-      { role: 'link', name: /Untitled/i },
-      { role: 'link', name: /Document/i },
-      { role: 'link', name: /Documents/i },
-    ]);
-
-    if (opened) {
-      await page.waitForLoadState('networkidle').catch(() => {});
-    }
-
-    const editor = page.locator('[aria-label="Editor content"]');
-    if (await editor.count()) {
-      await editor.click().catch(() => {});
-    }
-
-    await snapshot(page, '06-editor-content');
-  });
-
-  test('07-share-dialog', async ({ page }) => {
-    await gotoStable(page, '/home');
-
-    const opened = await clickFirstVisible(page, [
-      { role: 'link', name: /VRT Document/i },
-      { role: 'link', name: /Untitled/i },
-      { role: 'link', name: /Document/i },
-      { role: 'link', name: /Documents/i },
-    ]);
-
-    if (opened) {
-      await page.waitForLoadState('networkidle').catch(() => {});
-    }
-
-    const shareButton = page.getByRole('button', { name: /^Share$/i }).first();
-    if (await shareButton.count()) {
-      await shareButton.click().catch(() => {});
-    }
-
-    await snapshot(page, '07-share-dialog');
-  });
-
-  test('08-search-results', async ({ page }) => {
-    await gotoStable(page, '/search');
-    await snapshot(page, '08-search-results');
-  });
-
-  test('09-comment-thread', async ({ page }) => {
-    await gotoStable(page, '/home');
-
-    const opened = await clickFirstVisible(page, [
-      { role: 'link', name: /VRT Document/i },
-      { role: 'link', name: /Untitled/i },
-      { role: 'link', name: /Document/i },
-      { role: 'link', name: /Documents/i },
-    ]);
-
-    if (opened) {
-      await page.waitForLoadState('networkidle').catch(() => {});
-    }
-
-    const commentThreadButton = page.getByRole('button', {
-      name: /View comment thread/i,
-    }).first();
-
-    if (await commentThreadButton.count()) {
-      await commentThreadButton.click().catch(() => {});
-    }
-
-    await snapshot(page, '09-comment-thread');
-  });
-
-  test('10-notifications-popover', async ({ page }) => {
-    await gotoStable(page, '/home');
-
-    const notificationsButton = page.getByRole('button', {
-      name: /Notifications/i,
-    }).first();
-
-    if (await notificationsButton.count()) {
-      await notificationsButton.click().catch(() => {});
-    }
-
-    await snapshot(page, '10-notifications-popover');
-  });
 });
