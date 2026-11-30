@@ -1,0 +1,29 @@
+{
+  "cookies": [
+    {
+      "name": "csrfToken",
+      "value": "43ec85e981bc4392ba52658fc9b52fe5.17a9dea000362f403d0de6e65643f5ae7fed09184fb44b0ed22d49f3f335c4c6",
+      "domain": "localhost",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    }
+  ],
+  "origins": [
+    {
+      "origin": "http://localhost:3000",
+      "localStorage": [
+        {
+          "name": "theme",
+          "value": "\"system\""
+        },
+        {
+          "name": "AUTH_STORE",
+          "value": "{\"collaborationToken\":null,\"policies\":[]}"
+        }
+      ]
+    }
+  ]
+}
